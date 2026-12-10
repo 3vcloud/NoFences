@@ -220,37 +220,6 @@ void showError(const std::string& message) {
     showWithZenity(message);
 }
 
-std::optional<std::pair<int, int>> cursorPosition() {
-    const GtkLibrary* gtk = gtkLibrary();
-    void* display = gtk ? gtk->displayGetDefault() : nullptr;
-    if (!display) {
-        return std::nullopt;
-    }
-    int x = 0;
-    int y = 0;
-    gtk->displayGetPointer(display, nullptr, &x, &y, nullptr);
-    return std::make_pair(x, y);
-}
-
-// The primary monitor's work area: the screen less the panels.
-std::optional<Rect> workArea() {
-    const GtkLibrary* gtk = gtkLibrary();
-    void* display = gtk ? gtk->displayGetDefault() : nullptr;
-    void* monitor = display ? gtk->displayGetPrimaryMonitor(display) : nullptr;
-    if (!monitor) {
-        return std::nullopt;
-    }
-    GdkRectangle area{};
-    gtk->monitorGetWorkarea(monitor, &area);
-    return Rect{area.x, area.y, area.width, area.height};
-}
-
-// Windows aren't kept on a monitor's work area here, since the monitor under a window isn't looked up on Linux.
-std::optional<Rect> workAreaAt(const Rect&) {
-    return std::nullopt;
-}
-
-
 namespace nofences {
 
 std::filesystem::path defaultDataDirectory() {
