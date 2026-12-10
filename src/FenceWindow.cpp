@@ -230,6 +230,7 @@ Json FenceWindow::state() {
 }
 
 void FenceWindow::onClosed() {
+    flushFrame();
     app_.windowClosed(this);
 }
 
@@ -248,29 +249,26 @@ void FenceWindow::onFrameChanged() {
             fence_.height = size->second;
         }
     }
-    saveFrame();
+    frameDirty_ = true;
 }
 
 void FenceWindow::save() {
     if (removed_) {
         return;
     }
+    // The whole fence is written, including its current place and size.
     app_.store().save(fence_);
+    frameDirty_ = false;
 }
 
-// Moving a window saves it many times over, so a failure is reported once, until a save works again.
-void FenceWindow::saveFrame() {
-    if (removed_) {
+void FenceWindow::flushFrame() {
+    if (removed_ || !frameDirty_) {
         return;
     }
     try {
-        app_.store().save(fence_);
-        saveFailed_ = false;
+        save();
     } catch (const std::exception& problem) {
-        if (!saveFailed_) {
-            saveFailed_ = true;
-            showError(std::string("NoFences couldn't save this fence's position and size.\n") + problem.what());
-        }
+        showError(std::string("NoFences couldn't save this fence's position and size.\n") + problem.what());
     }
 }
 
