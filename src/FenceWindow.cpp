@@ -75,6 +75,12 @@ void FenceWindow::registerMethods() {
         reply.result(nullptr);
     });
 
+    // Shows the shell's menu for a file or folder. The result is the index of the page's extra item that was chosen, or null.
+    methods.on("showShellMenu", [](WebViewWindow&, const Json& args, const Reply& reply) {
+        const auto chosen = showShellMenu(args.at(0).get<std::string>(), args.at(1).get<std::vector<std::string>>());
+        reply.result(chosen ? Json(*chosen) : Json(nullptr));
+    });
+
     methods.on("openDesktop", [](WebViewWindow&, const Json&, const Reply& reply) {
         openTarget(pathToUtf8(desktopDirectory()));
         reply.result(nullptr);
@@ -225,6 +231,7 @@ Json FenceWindow::state() {
         {"minified", minified_},
         {"titleHeight", fence_.titleHeight},
         {"transparent", transparentBackgroundSupported()},
+        {"shellMenu", shellMenuAvailable()},
         {"items", items},
     };
 }
@@ -234,7 +241,7 @@ void FenceWindow::onClosed() {
     app_.windowClosed(this);
 }
 
-// Keeps the fence's place and size current, so the next start opens it where it was left.
+// Keeps the fence's place and size current in memory. They're written when the window closes, not on every move or resize.
 void FenceWindow::onFrameChanged() {
     if (removed_) {
         return;

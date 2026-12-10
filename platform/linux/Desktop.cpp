@@ -14,6 +14,7 @@
 #include <cstring>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -302,6 +303,14 @@ void openTarget(const std::string& target) {
             });
         }
     }).detach();
+}
+
+bool shellMenuAvailable() {
+    return false;
+}
+
+std::optional<std::size_t> showShellMenu(const std::string&, const std::vector<std::string>&) {
+    throw std::runtime_error("The desktop's own menu isn't available on this platform.");
 }
 
 std::vector<std::filesystem::path> steamRoots() {
