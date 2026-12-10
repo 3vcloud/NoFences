@@ -318,6 +318,9 @@
     }
   };
 
+  // The window stays hidden until the page reports ready, so the page reports it as soon as its script runs.
+  call('ready');
+
   // For requests whose answer the page doesn't need.
   function send(method, ...args) {
     call(method, ...args).catch(reportProblem);
