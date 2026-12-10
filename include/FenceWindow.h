@@ -39,7 +39,8 @@ private:
     void registerMethods();
     Json state();
     void save();
-    void saveFrame();
+    // Writes the position and size if they've changed since the last write. Only called as the window closes.
+    void flushFrame();
     void minify();
     void expand();
     void resizeHeight(int height);
@@ -55,8 +56,9 @@ private:
     int expandedHeight_;
     // Set once the fence is removed, so its folder isn't written again while the window closes.
     bool removed_ = false;
-    // Set while saving the window's position is failing, so the failure is reported once.
-    bool saveFailed_ = false;
+    // Set when the position or size has changed since the fence was last written. Moving and resizing only update the
+    // fence in memory; the fence is written once the window closes.
+    bool frameDirty_ = false;
     // Icons by entry, so each is read from the system once, and again only when its file has been written since.
     std::map<std::string, CachedIcon> icons_;
     // Reports changes in the folders that hold the fence's files.

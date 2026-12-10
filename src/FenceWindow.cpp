@@ -75,6 +75,12 @@ void FenceWindow::registerMethods() {
         reply.result(nullptr);
     });
 
+    // Shows the shell's menu for a file or folder. The result is the index of the page's extra item that was chosen, or null.
+    methods.on("showShellMenu", [](WebViewWindow&, const Json& args, const Reply& reply) {
+        const auto chosen = showShellMenu(args.at(0).get<std::string>(), args.at(1).get<std::vector<std::string>>());
+        reply.result(chosen ? Json(*chosen) : Json(nullptr));
+    });
+
     methods.on("openDesktop", [](WebViewWindow&, const Json&, const Reply& reply) {
         openTarget(pathToUtf8(desktopDirectory()));
         reply.result(nullptr);
@@ -225,15 +231,17 @@ Json FenceWindow::state() {
         {"minified", minified_},
         {"titleHeight", fence_.titleHeight},
         {"transparent", transparentBackgroundSupported()},
+        {"shellMenu", shellMenuAvailable()},
         {"items", items},
     };
 }
 
 void FenceWindow::onClosed() {
+    flushFrame();
     app_.windowClosed(this);
 }
 
-// Keeps the fence's place and size current, so the next start opens it where it was left.
+// Keeps the fence's place and size current in memory. They're written when the window closes, not on every move or resize.
 void FenceWindow::onFrameChanged() {
     if (removed_) {
         return;
@@ -248,29 +256,26 @@ void FenceWindow::onFrameChanged() {
             fence_.height = size->second;
         }
     }
-    saveFrame();
+    frameDirty_ = true;
 }
 
 void FenceWindow::save() {
     if (removed_) {
         return;
     }
+    // The whole fence is written, including its current place and size.
     app_.store().save(fence_);
+    frameDirty_ = false;
 }
 
-// Moving a window saves it many times over, so a failure is reported once, until a save works again.
-void FenceWindow::saveFrame() {
-    if (removed_) {
+void FenceWindow::flushFrame() {
+    if (removed_ || !frameDirty_) {
         return;
     }
     try {
-        app_.store().save(fence_);
-        saveFailed_ = false;
+        save();
     } catch (const std::exception& problem) {
-        if (!saveFailed_) {
-            saveFailed_ = true;
-            showError(std::string("NoFences couldn't save this fence's position and size.\n") + problem.what());
-        }
+        showError(std::string("NoFences couldn't save this fence's position and size.\n") + problem.what());
     }
 }
 

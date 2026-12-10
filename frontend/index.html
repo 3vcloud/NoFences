@@ -318,6 +318,9 @@
     }
   };
 
+  // The window stays hidden until the page reports ready, so the page reports it as soon as its script runs.
+  call('ready');
+
   // For requests whose answer the page doesn't need.
   function send(method, ...args) {
     call(method, ...args).catch(reportProblem);
@@ -342,6 +345,8 @@
   let fence = null;
   let selectedPath = null;
   let dialogOpen = false;
+  // Set while the desktop's own menu is open, which the host shows over the fence.
+  let shellMenuOpen = false;
 
   function apply(next) {
     fence = next;
@@ -496,7 +501,7 @@
   });
 
   document.documentElement.addEventListener('mouseleave', () => {
-    if (!fence || !fence.canMinify || dialogOpen || !menuEl.classList.contains('hidden')) {
+    if (!fence || !fence.canMinify || dialogOpen || shellMenuOpen || !menuEl.classList.contains('hidden')) {
       return;
     }
     call('minify').then((result) => setMinified(result.minified)).catch(reportProblem);
@@ -589,7 +594,31 @@
     menuEl.style.top = `${top}px`;
   }
 
+  // A file or folder gets the desktop's own menu, with the fence's items after it. The desktop's menu takes the pointer out of the
+  // page, so the fence isn't minified while it's open.
+  function showShellItemMenu(path) {
+    const extras = [
+      { label: 'Show in Folder', action: () => send('showInFolder', path) },
+      { label: 'Remove from Fence', action: () => applyResult(call('remove', path)) },
+    ];
+    shellMenuOpen = true;
+    call('showShellMenu', path, extras.map((extra) => extra.label))
+      .then((chosen) => {
+        if (chosen !== null) {
+          extras[chosen].action();
+        }
+      })
+      .catch(reportProblem)
+      .finally(() => {
+        shellMenuOpen = false;
+      });
+  }
+
   function showItemMenu(path, isLinkEntry, x, y) {
+    if (!isLinkEntry && fence.shellMenu) {
+      showShellItemMenu(path);
+      return;
+    }
     const remove = { label: 'Remove from Fence', action: () => applyResult(call('remove', path)) };
     if (isLinkEntry) {
       openMenu([

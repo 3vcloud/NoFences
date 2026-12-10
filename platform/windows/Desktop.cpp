@@ -93,36 +93,6 @@ void showError(const std::string& message) {
     MessageBoxW(nullptr, toWide(message).c_str(), L"NoFences", MB_OK | MB_ICONERROR);
 }
 
-std::optional<std::pair<int, int>> cursorPosition() {
-    POINT point{};
-    if (!GetCursorPos(&point)) {
-        return std::nullopt;
-    }
-    return std::make_pair(static_cast<int>(point.x), static_cast<int>(point.y));
-}
-
-// The work area: the screen less the taskbar.
-std::optional<Rect> workArea() {
-    RECT area{};
-    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0)) {
-        return std::nullopt;
-    }
-    return Rect{area.left, area.top, area.right - area.left, area.bottom - area.top};
-}
-
-// The work area of the monitor that holds most of the rectangle, or the nearest one when it's off every monitor.
-std::optional<Rect> workAreaAt(const Rect& rect) {
-    const RECT bounds{rect.x, rect.y, rect.right(), rect.bottom()};
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    if (!GetMonitorInfoW(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &info)) {
-        return std::nullopt;
-    }
-    const RECT& area = info.rcWork;
-    return Rect{area.left, area.top, area.right - area.left, area.bottom - area.top};
-}
-
-
 namespace nofences {
 
 std::filesystem::path defaultDataDirectory() {
@@ -165,6 +135,174 @@ void openTarget(const std::string& target) {
             reason = "Windows reported error " + std::to_string(result);
     }
     throw std::runtime_error("NoFences couldn't open " + target + ": " + reason + ".");
+}
+
+namespace {
+
+// The shell's menu takes the command ids from kShellFirstId to kShellLastId; the extra items come after them.
+constexpr UINT kShellFirstId = 1;
+constexpr UINT kShellLastId = 0x7FFF;
+constexpr UINT kExtraFirstId = 0x8000;
+
+template <typename T>
+void release(T* object) {
+    if (object) {
+        object->Release();
+    }
+}
+
+template <typename T>
+using ComPtr = std::unique_ptr<T, void (*)(T*)>;
+
+// The shell's submenus and owner-drawn items are drawn by the menu's handlers, which get their messages through the window that
+// owns the menu. While a menu is open, the foreground window passes those messages on to them.
+IContextMenu2* menuHandler2 = nullptr;
+IContextMenu3* menuHandler3 = nullptr;
+WNDPROC ownerProc = nullptr;
+
+LRESULT CALLBACK menuOwnerProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_INITMENUPOPUP || message == WM_MEASUREITEM || message == WM_DRAWITEM || message == WM_MENUCHAR) {
+        LRESULT result = 0;
+        if (menuHandler3 && SUCCEEDED(menuHandler3->HandleMenuMsg2(message, wParam, lParam, &result))) {
+            return result;
+        }
+        if (menuHandler2 && message != WM_MENUCHAR && SUCCEEDED(menuHandler2->HandleMenuMsg(message, wParam, lParam))) {
+            return 0;
+        }
+    }
+    return CallWindowProcW(ownerProc, window, message, wParam, lParam);
+}
+
+// Puts the owner's window procedure back, and forgets the handlers, when the menu is done.
+class MenuOwnerScope {
+public:
+    MenuOwnerScope(HWND window, WNDPROC previous) : window_(window) {
+        ownerProc = previous;
+    }
+    ~MenuOwnerScope() {
+        SetWindowLongPtrW(window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ownerProc));
+        menuHandler2 = nullptr;
+        menuHandler3 = nullptr;
+        ownerProc = nullptr;
+    }
+    MenuOwnerScope(const MenuOwnerScope&) = delete;
+    MenuOwnerScope& operator=(const MenuOwnerScope&) = delete;
+
+private:
+    HWND window_;
+};
+
+std::string hresultText(HRESULT result) {
+    char text[16];
+    std::snprintf(text, sizeof(text), "0x%08lX", static_cast<unsigned long>(result));
+    return text;
+}
+
+}  // namespace
+
+bool shellMenuAvailable() {
+    return true;
+}
+
+std::optional<std::size_t> showShellMenu(const std::string& target, const std::vector<std::string>& extraItems) {
+    const std::wstring wideTarget = toWide(target);
+    PIDLIST_ABSOLUTE rawItem = nullptr;
+    HRESULT result = SHParseDisplayName(wideTarget.c_str(), nullptr, &rawItem, 0, nullptr);
+    if (FAILED(result)) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ": Windows reported " + hresultText(result) + ".");
+    }
+    std::unique_ptr<ITEMIDLIST, decltype(&CoTaskMemFree)> item(rawItem, CoTaskMemFree);
+
+    // The item's folder and its place in it, which is how the shell asks for the item's own menu.
+    IShellFolder* rawFolder = nullptr;
+    PCUITEMID_CHILD child = nullptr;
+    result = SHBindToParent(item.get(), IID_PPV_ARGS(&rawFolder), &child);
+    if (FAILED(result)) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ": Windows reported " + hresultText(result) + ".");
+    }
+    ComPtr<IShellFolder> folder(rawFolder, release<IShellFolder>);
+
+    // The menu is owned by the window in front, which the user has just clicked. It has to be one of NoFences's own windows, since
+    // its messages are passed on to the shell's handlers.
+    const HWND owner = GetForegroundWindow();
+    DWORD ownerProcess = 0;
+    GetWindowThreadProcessId(owner, &ownerProcess);
+    if (!owner || ownerProcess != GetCurrentProcessId()) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ": none of its windows is in front.");
+    }
+
+    IContextMenu* rawMenu = nullptr;
+    result = folder->GetUIObjectOf(owner, 1, &child, IID_IContextMenu, nullptr, reinterpret_cast<void**>(&rawMenu));
+    if (FAILED(result)) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ": Windows reported " + hresultText(result) + ".");
+    }
+    ComPtr<IContextMenu> contextMenu(rawMenu, release<IContextMenu>);
+
+    HMENU rawPopup = CreatePopupMenu();
+    if (!rawPopup) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ": the menu couldn't be created.");
+    }
+    std::unique_ptr<HMENU__, decltype(&DestroyMenu)> popup(rawPopup, DestroyMenu);
+
+    result = contextMenu->QueryContextMenu(popup.get(), 0, kShellFirstId, kShellLastId, CMF_NORMAL);
+    if (FAILED(result)) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ": Windows reported " + hresultText(result) + ".");
+    }
+    if (!extraItems.empty()) {
+        if (GetMenuItemCount(popup.get()) > 0) {
+            AppendMenuW(popup.get(), MF_SEPARATOR, 0, nullptr);
+        }
+        for (std::size_t i = 0; i < extraItems.size(); ++i) {
+            AppendMenuW(popup.get(), MF_STRING, kExtraFirstId + static_cast<UINT>(i), toWide(extraItems[i]).c_str());
+        }
+    }
+
+    const WNDPROC previous = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(owner, GWLP_WNDPROC));
+    const auto point = cursorPosition();
+    if (!previous || !point) {
+        throw std::runtime_error("NoFences couldn't show the menu for " + target + ".");
+    }
+
+    // The handlers are held for as long as the menu is open. Each interface is asked for on its own, since the newer one isn't
+    // always there.
+    IContextMenu2* rawHandler2 = nullptr;
+    IContextMenu3* rawHandler3 = nullptr;
+    contextMenu->QueryInterface(IID_PPV_ARGS(&rawHandler2));
+    contextMenu->QueryInterface(IID_PPV_ARGS(&rawHandler3));
+    ComPtr<IContextMenu2> handler2(rawHandler2, release<IContextMenu2>);
+    ComPtr<IContextMenu3> handler3(rawHandler3, release<IContextMenu3>);
+
+    UINT chosen = 0;
+    {
+        MenuOwnerScope scope(owner, previous);
+        menuHandler2 = handler2.get();
+        menuHandler3 = handler3.get();
+        SetWindowLongPtrW(owner, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(menuOwnerProc));
+        chosen = static_cast<UINT>(TrackPopupMenuEx(popup.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON, point->first, point->second, owner, nullptr));
+        // Without this message, a menu that was dismissed by a click elsewhere can stay open.
+        PostMessageW(owner, WM_NULL, 0, 0);
+    }
+
+    if (chosen == 0) {
+        return std::nullopt;
+    }
+    if (chosen >= kExtraFirstId) {
+        return static_cast<std::size_t>(chosen - kExtraFirstId);
+    }
+
+    // The shell's verbs are numbered from zero, counting from the first id it was given.
+    CMINVOKECOMMANDINFOEX invoke{};
+    invoke.cbSize = sizeof(invoke);
+    invoke.fMask = CMIC_MASK_UNICODE;
+    invoke.hwnd = owner;
+    invoke.lpVerb = MAKEINTRESOURCEA(chosen - kShellFirstId);
+    invoke.lpVerbW = MAKEINTRESOURCEW(chosen - kShellFirstId);
+    invoke.nShow = SW_SHOWNORMAL;
+    result = contextMenu->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&invoke));
+    if (FAILED(result)) {
+        throw std::runtime_error("NoFences couldn't run " + target + " from its menu: Windows reported " + hresultText(result) + ".");
+    }
+    return std::nullopt;
 }
 
 std::vector<std::filesystem::path> steamRoots() {

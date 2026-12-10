@@ -19,6 +19,14 @@ std::filesystem::path desktopDirectory();
 // when the program can't be started; a failure after that is reported to the user as it happens.
 void openTarget(const std::string& target);
 
+// Whether showShellMenu is available. Where it isn't, the fence page shows its own menu for files and folders.
+bool shellMenuAvailable();
+
+// Shows the shell's own context menu for a file or folder at the pointer, with extraItems after a separator. Returns the index of
+// the extra item the user chose; nothing when they chose one of the shell's items or dismissed the menu. Throws when the menu can't
+// be shown.
+std::optional<std::size_t> showShellMenu(const std::string& target, const std::vector<std::string>& extraItems);
+
 // The folders Steam keeps its game manifests in: the default install and any others it knows about.
 std::vector<std::filesystem::path> steamRoots();
 
